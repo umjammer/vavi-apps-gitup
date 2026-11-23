@@ -649,7 +649,7 @@ public class RepositoryBrowser extends JFrame {
                     java.awt.Toolkit.getDefaultToolkit().beep();
                 }
             });
-            vavi.apps.gitup.model.Ide ide = vavi.apps.gitup.model.Settings.get().ide();
+            vavi.apps.gitup.model.Ide ide = vavi.apps.gitup.model.Ide.detect(r.path(), vavi.apps.gitup.model.Settings.get().ide());
             item(menu, "Open in " + ide.name(), () -> {
                 try {
                     ide.open(r.path());
