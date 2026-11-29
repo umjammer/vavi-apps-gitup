@@ -334,6 +334,7 @@ public class RepoPanel extends JPanel {
             @Override public void newRemote() { editRemote(null); }
             @Override public void editRemote(GitRepo.Remote remote) { RepoPanel.this.editRemote(remote); }
             @Override public void removeRemote(GitRepo.Remote remote) { RepoPanel.this.removeRemote(remote); }
+            @Override public void openInBrowser(GitRepo.Remote remote) { RepoPanel.this.openInBrowser(remote); }
         });
         FileTable.Listener files = new FileTable.Listener() {
             @Override public void move(FileTable source, List<FileChange> list) {
@@ -1955,6 +1956,23 @@ public class RepoPanel extends JPanel {
 
     private boolean hasOrigin() {
         return remotes.stream().anyMatch(r -> r.name().equals("origin"));
+    }
+
+    /** opens the remote's web page, the clone url converted to https */
+    private void openInBrowser(GitRepo.Remote remote) {
+        String url = remote.webUrl();
+        if (url == null) {
+            showError(new IllegalStateException("no web page for " + remote.url()));
+            return;
+        }
+        try {
+            if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                throw new UnsupportedOperationException("opening a browser is not supported");
+            }
+            Desktop.getDesktop().browse(java.net.URI.create(url));
+        } catch (Exception e) {
+            showError(e);
+        }
     }
 
     private void removeRemote(GitRepo.Remote remote) {

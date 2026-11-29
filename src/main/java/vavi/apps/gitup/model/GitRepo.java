@@ -965,7 +965,58 @@ public class GitRepo implements AutoCloseable {
     }
 
     /** a remote */
-    public record Remote(String name, String url, String pushUrl) {}
+    public record Remote(String name, String url, String pushUrl) {
+
+        /** @return the web page of this remote, null when the url has no host (e.g. a local path) */
+        public String webUrl() {
+            return webUrl(url);
+        }
+
+        /**
+         * converts a clone url into a browsable https url.
+         * <ul>
+         * <li>https://user@host/a/b.git → https://host/a/b</li>
+         * <li>git@host:a/b.git → https://host/a/b</li>
+         * <li>ssh://git@host:22/a/b.git, git://host/a/b → https://host/a/b</li>
+         * </ul>
+         * @return null when the url has no host (e.g. a local path)
+         */
+        public static String webUrl(String url) {
+            if (url == null) return null;
+            String u = url.strip();
+            String scheme = "https";
+            String rest;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$").matcher(u);
+            if (m.matches()) {
+                String s = m.group(1).toLowerCase();
+                if (s.equals("file")) return null;
+                if (s.equals("http")) scheme = "http";
+                rest = m.group(2);
+                int slash = rest.indexOf('/');
+                String authority = slash < 0 ? rest : rest.substring(0, slash);
+                String path = slash < 0 ? "" : rest.substring(slash);
+                int at = authority.lastIndexOf('@');
+                if (at >= 0) authority = authority.substring(at + 1);
+                // ssh/git ports are not the web port
+                if (!s.startsWith("http")) authority = authority.replaceFirst(":\\d*$", "");
+                rest = authority + path;
+            } else {
+                // scp-like syntax: [user@]host:path, a colon before any slash
+                int colon = u.indexOf(':');
+                int slash = u.indexOf('/');
+                if (colon <= 0 || (slash >= 0 && slash < colon)) return null;
+                String host = u.substring(0, colon);
+                int at = host.lastIndexOf('@');
+                if (at >= 0) host = host.substring(at + 1);
+                if (host.isEmpty() || (host.length() == 1 && Character.isLetter(host.charAt(0)))) return null; // C:\...
+                String path = u.substring(colon + 1);
+                rest = host + (path.startsWith("/") ? "" : "/") + path;
+            }
+            rest = rest.replaceFirst("/+$", "").replaceFirst("\\.git$", "");
+            if (rest.isEmpty() || rest.startsWith("/")) return null;
+            return scheme + "://" + rest;
+        }
+    }
 
     public List<Remote> remotes() {
         GitStrarray names = new GitStrarray();

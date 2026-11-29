@@ -406,7 +406,9 @@ public class SettingsWindow extends JFrame {
         ideRow.add(new JLabel("Open repositories in IDE:"));
         ideRow.add(ide);
         JLabel ideNote = new JLabel("<html><font color='gray'>the repository browser's \"Open in …\" menu, "
-                + "IDEs found in /Applications and ~/Applications</font></html>");
+                + "IDEs found in /Applications and ~/Applications<br>"
+                + "a repository with project files of other IDEs only (e.g. *.xcodeproj) opens in that IDE, "
+                + "this one is preferred when there are several</font></html>");
         ideNote.setBorder(BorderFactory.createEmptyBorder(0, 28, 0, 0));
 
         JPanel p = new JPanel();

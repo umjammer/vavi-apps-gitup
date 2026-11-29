@@ -62,6 +62,8 @@ public class SidebarPanel extends JPanel {
         void newRemote();
         void editRemote(Remote remote);
         void removeRemote(Remote remote);
+        /** opens the remote's web page */
+        void openInBrowser(Remote remote);
     }
 
     private final DefaultMutableTreeNode root = new DefaultMutableTreeNode("repository");
@@ -196,6 +198,8 @@ public class SidebarPanel extends JPanel {
         } else if (o instanceof Remote r) {
             item(menu, "Edit Remote…", () -> listener.editRemote(r));
             item(menu, "Remove Remote…", () -> listener.removeRemote(r));
+            menu.addSeparator();
+            item(menu, "Open in the Browser", () -> listener.openInBrowser(r)).setEnabled(r.webUrl() != null);
             menu.addSeparator();
             item(menu, "New Remote…", listener::newRemote);
             menu.addSeparator();
