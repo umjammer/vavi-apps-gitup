@@ -5,7 +5,7 @@
 
   <groupId>vavi</groupId>
   <artifactId>vavi-apps-gitup</artifactId>
-  <version>0.0.15</version>
+  <version>0.0.16</version>
 
   <properties>
     <!-- a repository to open in addition to the restored tabs -->
@@ -170,7 +170,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.6.0</version>
+        <version>3.7.0</version>
         <configuration>
           <argLine>
             -Djava.util.logging.config.file=${project.build.testOutputDirectory}/logging.properties
@@ -184,7 +184,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
-        <version>3.4.2</version>
+        <version>3.5.1</version>
         <configuration>
           <archive>
             <manifest>
@@ -196,7 +196,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.5.0</version>
+        <version>3.8.0</version>
         <configuration>
           <executable>java</executable>
           <arguments>
@@ -243,7 +243,7 @@
     <dependency>
       <groupId>com.github.umjammer.rococoa</groupId>
       <artifactId>rococoa-core</artifactId>
-      <version>0.8.16</version>
+      <version>0.8.18</version>
     </dependency>
     <dependency>
       <groupId>com.formdev</groupId>
@@ -253,7 +253,7 @@
     <dependency>
       <groupId>com.github.umjammer</groupId>
       <artifactId>vavi-commons</artifactId>
-      <version>1.1.25</version>
+      <version>1.1.26</version>
     </dependency>
 
     <dependency>

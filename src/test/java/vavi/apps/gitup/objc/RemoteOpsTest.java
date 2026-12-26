@@ -83,6 +83,54 @@ class RemoteOpsTest {
         assertTrue(onMain.stream().allMatch(b -> b), "on the main thread: " + onMain);
     }
 
+    /**
+     * a GCRemote keeps its connection until it is deallocated, a periodic fetch must not pile them up:
+     * over 10240 (OPEN_MAX) open files no process can be started any more (macOS).
+     */
+    @Test
+    void fetchDoesNotLeakConnections() throws Exception {
+        Path a = dir.resolve("a");
+        Files.createDirectories(a);
+        sh(a, "init", "-q", "-b", "main");
+        Files.writeString(a.resolve("f.txt"), "1\n");
+        sh(a, "add", "f.txt");
+        sh(a, "commit", "-q", "-m", "one");
+        byte[] refs = ("001e# service=git-upload-pack\n0000"
+                + sh(a, "upload-pack", "--stateless-rpc", "--advertise-refs", ".")).getBytes(StandardCharsets.UTF_8);
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/", x -> {
+            requests.incrementAndGet();
+            x.getResponseHeaders().set("Content-Type", "application/x-git-upload-pack-advertisement");
+            x.sendResponseHeaders(200, refs.length);
+            try (var out = x.getResponseBody()) { out.write(refs); }
+        });
+        server.start();
+        try {
+            sh(a, "remote", "add", "origin", "http://127.0.0.1:" + server.getAddress().getPort() + "/a.git");
+            try (RemoteOps ops = new RemoteOps(a, NO_PROMPT, s -> {})) {
+                ops.fetchAll(); // warm up
+                int before = openFiles();
+                for (int i = 0; i < 20; i++) {
+                    ops.fetchAll();
+                    ops.fetch("origin");
+                }
+                assertTrue(requests.get() >= 41, "fetched: " + requests);
+                Thread.sleep(500); // the server closes its ends
+                int leaked = openFiles() - before;
+                assertTrue(leaked < 10, "open files grew by " + leaked);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** the number of file descriptors of this process */
+    static int openFiles() {
+        return new java.io.File("/dev/fd").list().length;
+    }
+
     /** SourceTree's push dialog: other remote branch names, tags, force, tracking */
     @Test
     void pushBranchesTagsForce() throws Exception {
