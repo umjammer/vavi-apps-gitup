@@ -16,17 +16,12 @@ import java.util.function.Consumer;
 import com.sun.jna.Pointer;
 import org.rococoa.Foundation;
 import org.rococoa.ID;
-import org.rococoa.ObjCObject;
-import org.rococoa.ObjCObjectByReference;
+import org.rococoa.IDByReference;
 import org.rococoa.Rococoa;
-import org.rococoa.cocoa.foundation.NSArray;
-import org.rococoa.cocoa.foundation.NSAutoreleasePool;
-import org.rococoa.cocoa.foundation.NSError;
 import org.rococoa.cocoa.foundation.NSUInteger;
 
+import vavi.apps.gitup.jna.LibGit2;
 import vavi.apps.gitup.model.GitException;
-import vavi.apps.gitup.objc.GCRepository.GCBranch;
-import vavi.apps.gitup.objc.GCRepository.GCRemote;
 
 
 /**
@@ -34,6 +29,10 @@ import vavi.apps.gitup.objc.GCRepository.GCRemote;
  * transport and ssh handling. credentials are asked through {@link Prompter}.
  * <p>
  * call from the git thread; prompts are expected to block until answered.
+ * <p>
+ * objects are handled by plain ids, not by rococoa's wrappers: rococoa 0.8.18 releases what it wrapped only when
+ * the application exits. a GCRemote keeps its connection until it is deallocated, so the background fetch
+ * left an open socket every time (and over 10240 open files no process, e.g. git, can be started on macOS).
  *
  * @author <a href="mailto:umjammer@gmail.com">Naohide Sano</a> (nsano)
  * @version 0.00 2026-09-25 nsano initial version <br>
@@ -47,9 +46,15 @@ public class RemoteOps implements AutoCloseable {
         String passphrase(String url, String privateKeyPath);
     }
 
-    private final GCRepository repo;
-    /** GCRepository.delegate is weak, keep the proxy here */
-    private final ObjCObject delegateProxy;
+    static {
+        // GitUpKit must be loaded (on the main thread) before the class is looked up
+        LibGit2.INSTANCE.hashCode();
+    }
+
+    /** GCRepository, owned, null when closed */
+    private ID repo;
+    /** owned, GCRepository.delegate is weak, this also keeps the callbacks */
+    private ID delegateProxy;
     private final Delegate delegate;
     private vavi.apps.gitup.model.CommandLog commandLog = new vavi.apps.gitup.model.CommandLog();
 
@@ -59,35 +64,75 @@ public class RemoteOps implements AutoCloseable {
     }
 
     public RemoteOps(Path workdir, Prompter prompter, Consumer<String> progress) {
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        delegate = new Delegate(prompter, progress);
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            GCRepository r = GCRepository.CLASS.alloc().initWithExistingLocalRepository_error(workdir.toString(), e);
-            if (r == null) throw error("open", e);
+            IDByReference e = new IDByReference();
+            // init releases the allocated object when it fails
+            ID r = Foundation.sendReturnsID(Foundation.sendReturnsID(Foundation.getClass("GCRepository"), "alloc"),
+                    "initWithExistingLocalRepository:error:", workdir.toString(), e);
+            if (isNil(r)) throw error("open", e);
             repo = r;
-            delegate = new Delegate(prompter, progress);
-            delegateProxy = Rococoa.proxy(delegate);
-            repo.setDelegate(delegateProxy.id());
+            delegateProxy = Rococoa.wrap(delegate);
+            Foundation.sendReturnsVoid(repo, "setDelegate:", delegateProxy);
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
-    private static GitException error(String what, ObjCObjectByReference e) {
-        NSError error = e.getValueAs(NSError.class);
-        return new GitException(what + ": " + (error != null ? error.localizedDescription() : "unknown error"));
+    /** an NSAutoreleasePool, what the messages return lives until {@link #drain} */
+    private static ID pool() {
+        return Foundation.sendReturnsID(Foundation.getClass("NSAutoreleasePool"), "new");
+    }
+
+    private static void drain(ID pool) {
+        Foundation.sendReturnsVoid(pool, "drain");
+    }
+
+    private static boolean isNil(ID id) {
+        return id == null || id.isNull();
+    }
+
+    /** sends a message returning BOOL to the repository */
+    private boolean send(String selector, Object... args) {
+        return Foundation.send(repo, selector, Boolean.class, args);
+    }
+
+    private static String name(ID remote) {
+        return Foundation.send(remote, "name", String.class);
+    }
+
+    /** NSError's message */
+    private static String description(ID error) {
+        return isNil(error) ? "unknown error" : Foundation.send(error, "localizedDescription", String.class);
+    }
+
+    private static GitException error(String what, IDByReference e) {
+        return new GitException(what + ": " + description(e.getValue()));
+    }
+
+    /** @return GCRemote */
+    private ID remote(String remoteName, IDByReference e) {
+        ID remote = Foundation.sendReturnsID(repo, "lookupRemoteWithName:error:", remoteName, e);
+        if (isNil(remote)) throw error("remote " + remoteName, e);
+        return remote;
+    }
+
+    /** fetches the default branches (with prune) */
+    private void fetch(ID remote, IDByReference e) {
+        String remoteName = name(remote);
+        commandLog.add("git fetch --prune " + vavi.apps.gitup.model.CommandLog.quote(remoteName), "GitUpKit transport");
+        if (!send("fetchDefaultRemoteBranchesFromRemote:tagMode:prune:updatedTips:error:", remote, 0L, true, null, e)) {
+            throw transferError("fetch " + remoteName, e.getValue());
+        }
     }
 
     /**
      * the error of a transfer. when credentials were asked, libgit2 1.4 often reports a later
      * unrelated error (e.g. "config value 'http.followRedirects' was not found"), so say what happened.
      */
-    private GitException transferError(String what, ObjCObjectByReference e) {
-        return transferError(what, e.getValueAs(NSError.class));
-    }
-
-    private GitException transferError(String what, NSError error) {
-        GitException ge = new GitException(what + ": " + (error != null ? error.localizedDescription() : "unknown error"));
+    private GitException transferError(String what, ID error) {
+        GitException ge = new GitException(what + ": " + description(error));
         if (delegate.authAsked > 0) {
             String hint = delegate.authUrl == null ? ""
                     : delegate.authUrl.contains("github.com") ? " GitHub does not accept account passwords, use a personal access token as the password."
@@ -101,61 +146,49 @@ public class RemoteOps implements AutoCloseable {
     /** fetches the default branches of every remote (with prune) */
     public void fetchAll() {
         delegate.reset();
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            NSArray remotes = repo.listRemotes(e);
-            if (remotes == null) throw error("list remotes", e);
-            for (int i = 0; i < remotes.count(); i++) {
-                GCRemote remote = Rococoa.cast(remotes.objectAtIndex(i), GCRemote.class);
-                commandLog.add("git fetch --prune " + vavi.apps.gitup.model.CommandLog.quote(remote.name()), "GitUpKit transport");
-                if (!repo.fetchDefaultRemoteBranchesFromRemote_tagMode_prune_updatedTips_error(remote, 0, true, null, e)) {
-                    throw transferError("fetch " + remote.name(), e);
-                }
-            }
+            IDByReference e = new IDByReference();
+            ID remotes = Foundation.sendReturnsID(repo, "listRemotes:", e); // NSArray
+            if (isNil(remotes)) throw error("list remotes", e);
+            long count = Foundation.send(remotes, "count", Long.class);
+            for (long i = 0; i < count; i++) fetch(Foundation.sendReturnsID(remotes, "objectAtIndex:", i), e);
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
     /** fetches the default branches of a remote (with prune) */
     public void fetch(String remoteName) {
         delegate.reset();
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            GCRemote remote = repo.lookupRemoteWithName_error(remoteName, e);
-            if (remote == null) throw error("remote " + remoteName, e);
-            commandLog.add("git fetch --prune " + vavi.apps.gitup.model.CommandLog.quote(remoteName), "GitUpKit transport");
-            if (!repo.fetchDefaultRemoteBranchesFromRemote_tagMode_prune_updatedTips_error(remote, 0, true, null, e)) {
-                throw transferError("fetch " + remoteName, e);
-            }
+            IDByReference e = new IDByReference();
+            fetch(remote(remoteName, e), e);
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
     /** pushes a local branch to its upstream, or to "origin" setting the upstream when there is none */
     public void push(String localBranch, boolean hasUpstream) {
         delegate.reset();
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            GCBranch branch = repo.findLocalBranchWithName_error(localBranch, e);
-            if (branch == null) throw error("branch " + localBranch, e);
+            IDByReference e = new IDByReference();
+            ID branch = Foundation.sendReturnsID(repo, "findLocalBranchWithName:error:", localBranch, e);
+            if (isNil(branch)) throw error("branch " + localBranch, e);
             commandLog.add(hasUpstream ? "git push origin " + vavi.apps.gitup.model.CommandLog.quote(localBranch)
                     : "git push -u origin " + vavi.apps.gitup.model.CommandLog.quote(localBranch), "GitUpKit transport, to the upstream");
             boolean ok;
             if (hasUpstream) {
-                ok = repo.pushLocalBranchToUpstream_force_usedRemote_error(branch, false, null, e);
+                ok = send("pushLocalBranchToUpstream:force:usedRemote:error:", branch, false, null, e);
             } else {
-                GCRemote origin = repo.lookupRemoteWithName_error("origin", e);
-                if (origin == null) throw error("remote origin", e);
-                ok = repo.pushLocalBranch_toRemote_force_setUpstream_error(branch, origin, false, true, e);
+                ok = send("pushLocalBranch:toRemote:force:setUpstream:error:", branch, remote("origin", e), false, true, e);
             }
-            if (!ok) throw transferError("push " + localBranch, e);
+            if (!ok) throw transferError("push " + localBranch, e.getValue());
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
@@ -182,13 +215,12 @@ public class RemoteOps implements AutoCloseable {
      */
     public void pushBranches(String remoteName, java.util.List<BranchPush> pushes, boolean tags, boolean force) {
         delegate.reset();
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            GCRemote remote = repo.lookupRemoteWithName_error(remoteName, e);
-            if (remote == null) throw error("remote " + remoteName, e);
-            ID gitRemote = Foundation.sendReturnsID(remote.id(), "private"); // git_remote*
-            com.sun.jna.Pointer self = new com.sun.jna.Pointer(repo.id().longValue());
+            IDByReference e = new IDByReference();
+            ID remote = remote(remoteName, e);
+            ID gitRemote = Foundation.sendReturnsID(remote, "private"); // git_remote*
+            com.sun.jna.Pointer self = new com.sun.jna.Pointer(repo.longValue());
             com.sun.jna.Pointer sel = PushMsgSend.INSTANCE.sel_registerName("_pushSourceReference:toRemote:destinationReference:force:error:");
             for (BranchPush p : pushes) {
                 commandLog.add("git push " + (force ? "--force " : "") + vavi.apps.gitup.model.CommandLog.quote(remoteName) + " "
@@ -197,17 +229,16 @@ public class RemoteOps implements AutoCloseable {
                 byte ok = PushMsgSend.INSTANCE.objc_msgSend(self, sel, "refs/heads/" + p.localBranch(),
                         new com.sun.jna.Pointer(gitRemote.longValue()), "refs/heads/" + p.remoteBranch(), (byte) (force ? 1 : 0), err);
                 if (ok == 0) {
-                    NSError nsError = err.getValue() != null
-                            ? Rococoa.wrap(ID.fromLong(com.sun.jna.Pointer.nativeValue(err.getValue())), NSError.class) : null;
+                    ID nsError = err.getValue() != null ? ID.fromLong(com.sun.jna.Pointer.nativeValue(err.getValue())) : null;
                     throw transferError("push " + p.localBranch() + " to " + remoteName + "/" + p.remoteBranch(), nsError);
                 }
             }
             if (tags) {
                 commandLog.add("git push " + (force ? "--force " : "") + "--tags " + vavi.apps.gitup.model.CommandLog.quote(remoteName), "GitUpKit transport");
-                if (!repo.pushAllTagsToRemote_force_error(remote, force, e)) throw transferError("push tags to " + remoteName, e);
+                if (!send("pushAllTagsToRemote:force:error:", remote, force, e)) throw transferError("push tags to " + remoteName, e.getValue());
             }
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
@@ -217,20 +248,25 @@ public class RemoteOps implements AutoCloseable {
         int slash = remoteBranch.indexOf('/');
         commandLog.add("git push " + vavi.apps.gitup.model.CommandLog.quote(remoteBranch.substring(0, Math.max(slash, 0)))
                 + " --delete " + vavi.apps.gitup.model.CommandLog.quote(remoteBranch.substring(slash + 1)), "GitUpKit transport");
-        NSAutoreleasePool pool = NSAutoreleasePool.new_();
+        ID pool = pool();
         try {
-            ObjCObjectByReference e = new ObjCObjectByReference();
-            GCBranch branch = repo.findRemoteBranchWithName_error(remoteBranch, e);
-            if (branch == null) throw error("remote branch " + remoteBranch, e);
-            if (!repo.deleteRemoteBranchFromRemote_error(branch, e)) throw transferError("delete " + remoteBranch, e);
+            IDByReference e = new IDByReference();
+            ID branch = Foundation.sendReturnsID(repo, "findRemoteBranchWithName:error:", remoteBranch, e);
+            if (isNil(branch)) throw error("remote branch " + remoteBranch, e);
+            if (!send("deleteRemoteBranchFromRemote:error:", branch, e)) throw transferError("delete " + remoteBranch, e.getValue());
         } finally {
-            pool.drain();
+            drain(pool);
         }
     }
 
     @Override
     public void close() {
-        repo.setDelegate(null); // the rococoa wrapper releases repo when collected
+        if (repo == null) return;
+        Foundation.sendReturnsVoid(repo, "setDelegate:", (Object) null);
+        Foundation.cfRelease(repo);
+        repo = null;
+        Foundation.cfRelease(delegateProxy);
+        delegateProxy = null;
     }
 
     /** GCRepositoryDelegate, methods are called by name through the rococoa proxy */

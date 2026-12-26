@@ -84,6 +84,8 @@ public class HooksPanel extends JPanel {
     private final Set<Hook> pending = new LinkedHashSet<>();
     /** the state of the last refresh */
     private Snapshot state;
+    /** why the last refresh failed, null when it did not */
+    private String failure;
 
     /** what the tree shows */
     private record Snapshot(Map<Scope, Path> dirs, Map<Scope, Boolean> active, Map<Scope, List<Hook>> hooks, Map<Hook, Info> infos) {}
@@ -125,6 +127,7 @@ public class HooksPanel extends JPanel {
     /** the repository whose hooks are shown */
     public void setHooks(GitHooks hooks) {
         this.hooks = hooks;
+        failure = null;
         pending.clear();
         refresh();
     }
@@ -158,6 +161,10 @@ public class HooksPanel extends JPanel {
                     if (h == hooks) show(get());
                 } catch (Exception e) {
                     logger.log(System.Logger.Level.WARNING, "hooks: " + e.getMessage(), e);
+                    if (h != hooks) return;
+                    Throwable cause = e instanceof java.util.concurrent.ExecutionException && e.getCause() != null ? e.getCause() : e;
+                    failure = String.valueOf(cause.getMessage());
+                    tree.repaint();
                 }
             }
         }.execute();
@@ -165,6 +172,7 @@ public class HooksPanel extends JPanel {
 
     private void show(Snapshot s) {
         state = s;
+        failure = null;
         for (Scope scope : Scope.values()) {
             DefaultMutableTreeNode n = scopes.get(scope);
             n.removeAllChildren();
@@ -259,7 +267,9 @@ public class HooksPanel extends JPanel {
 
     /** asks the hook category and adds a node for it */
     private void newHook(Scope scope) {
-        if (scope == Scope.GLOBAL && hooks.globalDir() == null) {
+        Path[] scopeDir = new Path[1];
+        if (!run(() -> scopeDir[0] = hooks.dir(scope))) return; // git could not be run
+        if (scope == Scope.GLOBAL && scopeDir[0] == null) {
             Path dir = hooks.defaultGlobalDir();
             int r = JOptionPane.showConfirmDialog(this,
                     "<html>There is no global hooks directory.<br>Set <code>core.hooksPath</code> in the global config to " + dir + "?<br><br>"
@@ -491,7 +501,10 @@ public class HooksPanel extends JPanel {
                 String text = s == Scope.GLOBAL ? "GLOBAL HOOKS" : "LOCAL HOOKS";
                 Path dir = state != null ? state.dirs().get(s) : null;
                 boolean active = state == null || state.active().get(s);
-                if (dir == null) {
+                if (failure != null) {
+                    text += "  (failed to read)";
+                    label.setToolTipText("<html>" + escape(failure).replace("\n", "<br>") + "</html>");
+                } else if (dir == null) {
                     label.setToolTipText("core.hooksPath is not set globally");
                 } else if (!active) {
                     text += "  (not run)";
