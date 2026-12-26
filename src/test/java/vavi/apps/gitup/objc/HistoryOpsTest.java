@@ -80,6 +80,32 @@ class HistoryOpsTest {
         assertEquals("", sh("status", "--porcelain"), "trees did not change, the working copy is in sync");
     }
 
+    /** the repository, the history and the commits of a rewrite must be deallocated after it */
+    @Test
+    void nothingIsLeaked() throws Exception {
+        threeCommits();
+        HistoryOps.editMessage(dir, sh("rev-parse", "HEAD~1"), "warm up\n");
+        String before = gitUpObjects();
+        for (int i = 0; i < 5; i++) HistoryOps.editMessage(dir, sh("rev-parse", "HEAD~1"), "two " + i + "\n");
+        HistoryOps.swapWithParent(dir, sh("rev-parse", "HEAD"));
+        HistoryOps.squashWithParent(dir, sh("rev-parse", "HEAD"), "squashed\n");
+        assertThrows(GitException.class, () -> HistoryOps.delete(dir, "0123456789012345678901234567890123456789"));
+        assertEquals(before, gitUpObjects());
+        try (RemoteOps ops = new RemoteOps(dir, RemoteOpsTest.NO_PROMPT, x -> {})) {
+            org.junit.jupiter.api.Assertions.assertNotEquals(before, gitUpObjects(), "a live repository is counted");
+        }
+        assertEquals(before, gitUpObjects(), "closed");
+    }
+
+    /** the live GitUpKit objects of this process: "count class" lines */
+    static String gitUpObjects() throws IOException, InterruptedException {
+        Process p = new ProcessBuilder("/usr/bin/heap", String.valueOf(ProcessHandle.current().pid())).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), out);
+        return out.lines().filter(l -> l.contains("GitUpKit") && l.contains("ObjC")).map(l -> l.strip().split("\\s+"))
+                .map(c -> c[0] + " " + c[3]).sorted().reduce("", (a, b) -> a + b + "\n");
+    }
+
     /** RepoPanel's "Squash N Commits": squashes the newest into its parent, the result into the next parent and so on */
     @Test
     void squashChainInTheMiddle() throws Exception {
