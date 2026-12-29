@@ -344,6 +344,14 @@ public class GitRepo implements AutoCloseable {
         return ip.getValue();
     }
 
+    /**
+     * reloads the index cached by the handle: applying a stash does not look at the file by itself, a stale index
+     * (GitUpKit wrote the file, e.g. an aborted history rewrite) is refused as "uncommitted changes exist in the index"
+     */
+    private void reloadIndex() {
+        git.git_index_free(index());
+    }
+
     /** @return HEAD tree, null when unborn */
     private Pointer headTree0() {
         if (isHeadUnborn()) return null;
@@ -1753,11 +1761,13 @@ public class GitRepo implements AutoCloseable {
 
     public void stashApply(int index) {
         cmd("git stash apply stash@{" + index + "}");
+        reloadIndex();
         check(git.git_stash_apply(handle(), new NativeLong(index), null), "stash apply");
     }
 
     public void stashPop(int index) {
         cmd("git stash pop stash@{" + index + "}");
+        reloadIndex();
         check(git.git_stash_pop(handle(), new NativeLong(index), null), "stash pop");
     }
 
@@ -1801,6 +1811,7 @@ public class GitRepo implements AutoCloseable {
         int index = stashes().stream().filter(s -> s.oid().equals(oid)).mapToInt(Stash::index).findFirst()
                 .orElseThrow(() -> new GitException("the auto stash " + oid.substring(0, 7) + " is gone"));
         cmd("git stash pop --index stash@{" + index + "}", "auto stash");
+        reloadIndex();
         int rc = git.git_stash_apply(handle(), new NativeLong(index), stashApplyOptions(GIT_STASH_APPLY_REINSTATE_INDEX));
         if (rc == GIT_ECONFLICT) {
             // the staged changes do not apply to the new index on their own: everything goes back unstaged

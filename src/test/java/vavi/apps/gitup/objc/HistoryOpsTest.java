@@ -340,4 +340,32 @@ class HistoryOpsTest {
             assertEquals(1, repo.stashes().size(), "kept");
         }
     }
+
+    /** a rewrite aborted at the conflicts dialog (which looks at the status by the same handle) gives the local changes back */
+    @Test
+    void autoStashAborted() throws Exception {
+        conflictingCommits();
+        Files.writeString(dir.resolve("g.txt"), "g\n");
+        sh("add", ".");
+        sh("commit", "-q", "-m", "g");
+        String before = sh("rev-parse", "HEAD");
+        Files.writeString(dir.resolve("f.txt"), "f unstaged\n"); // the conflicting file
+        Files.writeString(dir.resolve("g.txt"), "g staged\n");
+        sh("add", "g.txt");
+        try (GitRepo repo = new GitRepo(dir)) {
+            repo.status();
+            String stash = repo.autoStash();
+            assertThrows(GitException.class, () -> HistoryOps.delete(dir, sh("rev-parse", "HEAD~2"), (ours, theirs, message) -> {
+                assertEquals(List.of("f.txt"), repo.conflictedPaths());
+                return false;
+            }));
+            assertEquals(before, sh("rev-parse", "HEAD"));
+            assertEquals("", sh("status", "--porcelain"));
+
+            repo.autoStashPop(stash);
+            assertTrue(repo.stashes().isEmpty());
+            assertEquals("M f.txt\nM  g.txt", sh("status", "--porcelain")); // sh() strips the first space
+            assertEquals("f unstaged\n", Files.readString(dir.resolve("f.txt")));
+        }
+    }
 }
