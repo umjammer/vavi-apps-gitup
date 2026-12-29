@@ -1636,7 +1636,7 @@ public class RepoPanel extends JPanel {
                     showingWorking = false;
                 });
                 refreshAll(true);
-            }, stash ? this::showErrorAndRefresh : this::showError);
+            }, stash ? this::rewriteFailed : this::showError);
         });
     }
 
@@ -1702,14 +1702,27 @@ public class RepoPanel extends JPanel {
                 selectedCommit = result;
                 showingWorking = false;
                 refreshAll(true);
-            }, stash ? this::showErrorAndRefresh : this::showError);
+            }, stash ? this::rewriteFailed : this::showError);
         });
+    }
+
+    /** a history rewrite failed or was aborted, the local changes are still in the auto stash */
+    private static final class StashLeftException extends Exception {
+        /** the stash commit */
+        final String stash;
+
+        StashLeftException(Exception cause, String stash) {
+            super(cause.getMessage() != null ? cause.getMessage() : cause.toString(), cause);
+            this.stash = stash;
+        }
     }
 
     /**
      * runs a history rewrite on the git thread, with the local changes stashed as {@link GitRepo#AUTO_STASH_MESSAGE}
-     * when {@code stash} (no dialog), they are popped afterwards also when the rewrite fails. when they cannot be
-     * popped (conflicts with the new HEAD) the stash is kept and the error tells so.
+     * when {@code stash} (no dialog), they are popped afterwards. when they cannot be popped (conflicts with the
+     * new HEAD) the stash is kept and the error tells so.
+     *
+     * @throws StashLeftException the rewrite failed, {@link #rewriteFailed} asks whether to pop the stash
      */
     private <T> T withAutoStash(boolean stash, java.util.concurrent.Callable<T> body) throws Exception {
         String oid = stash ? repo.autoStash() : null;
@@ -1718,15 +1731,32 @@ public class RepoPanel extends JPanel {
         try {
             result = body.call();
         } catch (Exception e) {
-            try {
-                repo.autoStashPop(oid);
-            } catch (RuntimeException x) {
-                throw new GitException(e.getMessage() + "\n" + x.getMessage());
-            }
-            throw e;
+            throw new StashLeftException(e, oid);
         }
         repo.autoStashPop(oid);
         return result;
+    }
+
+    /** the error handler of {@link #withAutoStash}: offers to pop the stash made for the failed rewrite */
+    private void rewriteFailed(Throwable t) {
+        if (!(t instanceof StashLeftException left)) {
+            showErrorAndRefresh(t);
+            return;
+        }
+        if (checkMissing()) return;
+        statusBar.setText("Error: " + left.getMessage());
+        int answer = JOptionPane.showConfirmDialog(this, left.getMessage()
+                        + "\n\nThe local changes were stashed as \"" + GitRepo.AUTO_STASH_MESSAGE + "\" before the operation.\nPop the stash now?",
+                "Pop Auto Stash", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (answer != JOptionPane.YES_OPTION) {
+            statusBar.setText("The local changes are kept in the stash \"" + GitRepo.AUTO_STASH_MESSAGE + "\"");
+            refreshAll(true);
+            return;
+        }
+        exec.submit(() -> { repo.autoStashPop(left.stash); return null; }, x -> {
+            statusBar.setText("Popped " + GitRepo.AUTO_STASH_MESSAGE);
+            refreshAll(true);
+        }, this::showErrorAndRefresh);
     }
 
     /** the history may have been rewritten before the error (e.g. the auto stash could not be popped) */
@@ -1819,7 +1849,7 @@ public class RepoPanel extends JPanel {
                     selectedCommit = result;
                     showingWorking = false;
                     refreshAll(true);
-                }, stash ? this::showErrorAndRefresh : this::showError);
+                }, stash ? this::rewriteFailed : this::showError);
             });
         });
     }

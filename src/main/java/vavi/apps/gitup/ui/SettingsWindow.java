@@ -438,7 +438,7 @@ public class SettingsWindow extends JFrame {
         javax.swing.JCheckBox stash = new javax.swing.JCheckBox("Stash local changes automatically", settings.autoStash());
         stash.addActionListener(e -> settings.setAutoStash(stash.isSelected()));
         JLabel stashNote = new JLabel("<html><font color='gray'>squash, fixup, move and delete in the log stash uncommitted changes "
-                + "as \"" + vavi.apps.gitup.model.GitRepo.AUTO_STASH_MESSAGE + "\"<br>without asking and pop them afterwards. "
+                + "as \"" + vavi.apps.gitup.model.GitRepo.AUTO_STASH_MESSAGE + "\"<br>without asking and pop them afterwards (asks when the operation failed). "
                 + "Off: they need a clean working copy.</font></html>");
         stashNote.setBorder(BorderFactory.createEmptyBorder(0, 24, 12, 0));
         JPanel p = new JPanel();
